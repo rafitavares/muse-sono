@@ -200,9 +200,17 @@ function splitVoices(events) {
   const within = Math.sqrt(mean(F.map((x, i) => d2(x, side[i] ? A : B))));
   return Math.sqrt(d2(A, B)) > 1.8 * within ? [events.filter((_, i) => side[i]), events.filter((_, i) => !side[i])] : [events];
 }
-export function attributeSnores(events, resp, { alone = false, voices = {} } = {}) {
-  const rs = (alone ? [events] : splitVoices(events)).flatMap(runs).flatMap(r => { const o = []; for (let i = 0; i < r.length; i += 40) o.push(r.slice(i, i + 40)); return o; });
-  const info = rs.map(r => ({ r, c: alone ? null : coupling(r, resp), f: r.map(feat) }));
+export function attributeSnores(events, resp, { alone = false, voices = {}, marks = [] } = {}) {
+  const whole = (alone ? [events] : splitVoices(events)).flatMap(runs);
+  const rs = whole.flatMap(r => { const o = []; for (let i = 0; i < r.length; i += 40) o.push({ r: r.slice(i, i + 40), parent: r }); return o; });
+  // Resposta da pessoa ao ouvir um trecho vale mais que qualquer regra: vale para o grupo de roncos daquele trecho.
+  const hint = new Map();
+  for (const m of marks) {
+    const inn = e => e.t >= m.t - 1 && e.t < m.t + 10, best = rs.map(x => [x, x.r.filter(inn).length]).sort((a, b) => b[1] - a[1])[0];
+    if (best?.[1]) { best[0].mark = m.label; hint.set(best[0].parent, m.label); }
+    else if (m.label !== 'none') { const r = events.filter(inn); if (r.length) rs.push({ r, parent: r, mark: m.label }); }
+  }
+  const info = rs.map(x => ({ ...x, c: alone ? null : coupling(x.r, resp), f: x.r.map(feat) }));
   const seed = { me: [...(voices.me || [])], other: [...(voices.other || [])], none: [...(voices.none || [])] };
   for (const x of info) if (x.c && x.c.n >= 8) {
     if (x.c.R > 0.75) { x.seed = 'me'; seed.me.push(...x.f); } else if (x.c.R < 0.3) { x.seed = 'other'; seed.other.push(...x.f); }
@@ -210,11 +218,16 @@ export function attributeSnores(events, resp, { alone = false, voices = {} } = {
   const M = Object.fromEntries(Object.entries(seed).map(([k, l]) => [k, l.length >= 6 ? model(l) : null]));
   const out = [];
   for (const x of info) {
-    let lo = 0;
+    if (x.mark === 'none') continue;
+    let lo = { me: 2, other: -2 }[hint.get(x.parent)] || 0;
     if (x.c) lo += clamp((x.c.R - 0.5) * 8, -3, 3) * Math.min(1, x.c.n / 12);
     if (M.me && M.other) lo += clamp(mean(x.f.map(f => logGauss(f, M.me) - logGauss(f, M.other))) / 2, -3, 3);
-    let who = alone ? 'me' : lo > 1 ? 'me' : lo < -1 ? 'other' : 'unknown';
-    if (M.none && (voices.none || []).length >= 6) {
+    else if (M.me || M.other) {     // só uma voz conhecida: parecido com ela conta a favor; muito diferente, um pouco contra
+      const m = M.me || M.other, z = mean(x.f.map(f => mean(f.map((v, i) => (v - m.mu[i]) ** 2 / m.v[i])))), s = z < 2 ? 1.5 : z > 6 ? -0.8 : 0;
+      lo += M.me ? s : -s;
+    }
+    const who = x.mark ? x.mark : alone ? 'me' : lo > 1 ? 'me' : lo < -1 ? 'other' : 'unknown';
+    if (!x.mark && M.none && (voices.none || []).length >= 6) {
       const s = k => (M[k] ? mean(x.f.map(f => logGauss(f, M[k]))) : -Infinity);
       if (s('none') > Math.max(s('me'), s('other')) + 1) continue;
     }
@@ -227,7 +240,7 @@ export function attributeSnores(events, resp, { alone = false, voices = {} } = {
 const SLOPE = { 730: 110, 660: 25 };   // pontos de SpO₂ por unidade de R
 
 export function analyze(d, opt = {}) {
-  const { calib, tags = {}, voices, kind = 730, oxi = null, audio = true } = opt;
+  const { calib, tags = {}, voices, marks, kind = 730, oxi = null, audio = true } = opt;
   const nE = d.ep.length / NE, nF = d.fast.length / NF, nS = d.seconds;
   // Movimento por segundo e por época
   const moving = new Uint8Array(nS), gy = new Float64Array(nS).fill(NaN);
@@ -257,7 +270,7 @@ export function analyze(d, opt = {}) {
 
   const asleep = s => s !== null && s !== STAGE.W, asleepAt = t => asleep(stages[Math.floor(t / EPOCH)] ?? null);
   const resp = respiration(d.fast);
-  const snores = audio ? attributeSnores(d.events, resp, { alone: tags.sozinho, voices }) : [];
+  const snores = audio ? attributeSnores(d.events, resp, { alone: tags.sozinho, voices, marks }) : [];
   const mine = snores.filter(s => s.who === 'me');
   const ap = respiratoryEvents(resp, spo2, hr, d.fast, snores.filter(s => s.who !== 'other'), asleepAt, nF);
 
@@ -288,7 +301,7 @@ export function analyze(d, opt = {}) {
     const s = list.filter(e => e.stage !== STAGE.S);
     return {
       min: list.length / 2, deep: 100 * s.filter(e => e.stage === STAGE.D).length / s.length || 0, rem: 100 * s.filter(e => e.stage === STAGE.R).length / s.length || 0,
-      snoreH: h ? mine.filter(inn).length / h : 0, snoreMin: list.filter(e => e.me >= 3).length / 2, eventsH: h ? solid.filter(inn).length / h : 0, events: solid.filter(inn).length,
+      snoreH: h ? mine.filter(inn).length / h : 0, snoreMin: list.filter(e => e.me >= 2).length / 2, eventsH: h ? solid.filter(inn).length / h : 0, events: solid.filter(inn).length,
       spo2: mean(list.map(e => e.spo2 ?? NaN)), spo2Min: Math.min(...list.map(e => e.spo2Min ?? Infinity)), hr: mean(list.map(e => e.hr ?? NaN)), delta: mean(list.map(e => e.delta ?? NaN)), alpha: mean(list.map(e => e.alpha ?? NaN)),
     };
   };
@@ -302,18 +315,19 @@ export function analyze(d, opt = {}) {
   ep.forEach((e, i) => { if (e.pos && asleep(e.stage) && e.pos !== cur && ep[i + 1]?.pos === e.pos) { if (cur) turns++; cur = e.pos; } });
   let awakenings = 0;
   for (let i = first + 1; i > 0 && i <= last; i++) if (ep[i].stage === STAGE.W && asleep(ep[i - 1].stage)) awakenings++;
-  const episodes = w => runs(snores.filter(s => s.who === w)).length, all = summarize(sleepEp);
+  // Já são roncos aceitos: um novo episódio começa depois de 1 min de silêncio.
+  const episodes = w => { const l = snores.filter(s => s.who === w); return l.filter((s, i) => !i || s.t - l[i - 1].t > 60).length; }, all = summarize(sleepEp);
   const eegOk = 100 * ep.filter((_, e) => d.ep[e * NE] > 0).length / (nE || 1);
 
   return {
-    v: 1, epochs: ep, snores, resp: ap.events, dips, byPos, entries, calibrated: !!calib?.costas, hasAudio: audio, oxiBase: oxi ? 'oxímetro' : 'assumida',
+    v: 2, epochs: ep, snores, resp: ap.events, dips, byPos, entries, calibrated: !!calib?.costas, hasAudio: audio, oxiBase: oxi ? 'oxímetro' : 'assumida',
     sum: {
       total: nE / 2, sleep: tst, latency: first >= 0 ? first / 2 : null, onset: first >= 0 ? first * EPOCH : null, wake: first >= 0 ? (last + 1) * EPOCH : null,
       efficiency: nE ? 100 * tst / (ep.filter(e => e.stage !== null).length / 2) : 0,
       W: count(e => e.stage === 0), R: count(e => e.stage === 1), L: count(e => e.stage === 2), D: count(e => e.stage === 3), S: count(e => e.stage === 4), gap: count(e => e.stage === null),
       deepPct: all.deep, remPct: all.rem, awakenings, turns, spo2: all.spo2, spo2Min: Number.isFinite(all.spo2Min) ? all.spo2Min : null, dipsH: tst && rs.length > 120 ? dips.length / (tst / 60) : null,
       hr: all.hr, hrMin: Math.min(...sleepEp.map(e => e.hr ?? Infinity)), resp: median(sleepEp.map(e => e.resp ?? NaN)),
-      snoreMe: mine.length, snoreEpisodes: episodes('me'), snoreMin: all.snoreMin, snoreOther: snores.filter(s => s.who === 'other').length, otherEpisodes: episodes('other'),
+      snoreMe: mine.length, snoreEpisodes: episodes('me'), snoreMin: ep.filter(e => e.me >= 2).length / 2, snoreOther: snores.filter(s => s.who === 'other').length, otherEpisodes: episodes('other'),
       snoreUnknown: snores.filter(s => s.who === 'unknown').length, events: solid.length, weak: ap.events.length - solid.length, eventsH: evalH >= 1 ? solid.length / evalH : null, evalH,
       longest: Math.max(0, ...solid.map(e => e.dur)), eegOk,
     },

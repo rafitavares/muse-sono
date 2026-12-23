@@ -15,11 +15,11 @@ export class SnoreDetector {
   constructor({ onEnvelope, onEvent, onClip }) {
     Object.assign(this, { onEnvelope, onEvent, onClip });
     this.floorHist = []; this.floor = null; this.cur = null; this.quiet = 0; this.frames = 0;
-    this.ring = new Int16Array(CLIP_S * RATE); this.rp = 0; this.filled = 0; this.recent = []; this.lastClip = -1e9;
+    this.ring = new Float32Array(CLIP_S * RATE); this.count = 0; this.rp = 0; this.filled = 0; this.recent = []; this.lastClip = -1e9;
     this.db = -100;
   }
   frame(x, t) {
-    for (let i = 0; i < FRAME; i++) { this.ring[this.rp] = clamp(x[i], -1, 1) * 32767; this.rp = (this.rp + 1) % this.ring.length; }
+    for (let i = 0; i < FRAME; i++) { this.ring[this.rp] = x[i]; this.rp = (this.rp + 1) % this.ring.length; }
     this.filled += FRAME;
     const p = psd(x, RATE), df = RATE / FRAME;
     const e = BANDS.slice(0, -1).map((lo, i) => bandPower(p, df, lo, BANDS[i + 1]) + 1e-12);
@@ -29,7 +29,7 @@ export class SnoreDetector {
     // Chão de ruído adaptativo (percentil baixo de ~60 s): absorve CPAP, ventilador, ar-condicionado.
     if (this.frames++ % 4 === 0) { this.floorHist.push(db); if (this.floorHist.length > 235) this.floorHist.shift(); }
     if (this.floor === null || this.frames % 32 === 0) this.floor = quantile(this.floorHist, 0.2);
-    const on = db > this.floor + (this.cur ? 5 : 8) && db > -78;
+    const on = db > this.floor + (this.cur ? 4 : 6) && db > -108;   // relativo ao fundo: microfone baixo também serve
     if (on) {
       this.cur ??= { t, n: 0, e: new Float64Array(9), peak: -200, low: 0, f0: [] };
       const c = this.cur;
@@ -46,15 +46,21 @@ export class SnoreDetector {
     const tot = c.e.reduce((a, b) => a + b);
     const bands = Array.from(c.e, v => Math.round(1000 * Math.log10(v / tot)) / 1000);
     const ev = { t: c.t, dur, db: c.peak, snr: c.peak - this.floor, f0: c.f0.length ? quantile(c.f0, 0.5) : 0, voiced: c.f0.length / c.n, bands };
-    this.onEvent?.(ev);
+    this.count++; this.onEvent?.(ev);
     this.recent = this.recent.filter(r => t - r < 40); this.recent.push(c.t);
     if (this.recent.length >= 4 && regular(this.recent) && t - this.lastClip > 240 && this.filled >= this.ring.length) {
       this.lastClip = t;
-      const pcm = new Int16Array(this.ring.length);
-      pcm.set(this.ring.subarray(this.rp)); pcm.set(this.ring.subarray(0, this.rp), this.ring.length - this.rp);
+      const f = new Float32Array(this.ring.length);
+      f.set(this.ring.subarray(this.rp)); f.set(this.ring.subarray(0, this.rp), this.ring.length - this.rp);
+      const g = gainFor(f), pcm = Int16Array.from(f, v => clamp(v * g, -1, 1) * 32767);
       this.onClip?.({ t: t - CLIP_S, end: t, pcm, rate: RATE });
     }
   }
+}
+/** Ganho para ouvir bem: leva os picos (percentil 99,9, ignora estalos) a ~90%, no máximo 2000×. */
+export function gainFor(f) {
+  const a = Float32Array.from(f, Math.abs).sort(), p = a[Math.floor(a.length * 0.999)];
+  return p > 0 ? clamp(0.9 / p, 1, 2000) : 1;
 }
 export function regular(ts) {
   const iv = ts.slice(1).map((t, i) => t - ts[i]);
@@ -130,6 +136,8 @@ export class Mic {
 }
 
 export function wavBlob({ pcm, rate }) {
+  // Trechos antigos foram guardados baixos: amplifica ao tocar.
+  const g = gainFor(Float32Array.from(pcm, v => v / 32768)); if (g > 1.05) pcm = pcm.map(v => clamp(v * g, -32768, 32767));
   const h = new DataView(new ArrayBuffer(44)), s = (o, t) => [...t].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
   s(0, 'RIFF'); h.setUint32(4, 36 + pcm.byteLength, true); s(8, 'WAVEfmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
   h.setUint32(24, rate, true); h.setUint32(28, rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); s(36, 'data'); h.setUint32(40, pcm.byteLength, true);

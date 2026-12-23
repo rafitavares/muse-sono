@@ -56,6 +56,8 @@ try {
     console.log('reconexões:', await js('return __fake.connects-1'), '|', (await js('return document.querySelector("#rec").innerText')).replace(/\n+/g, ' | '));
     await js(`document.querySelector('#rec').dispatchEvent(new PointerEvent('pointerdown'));document.querySelector('#hold').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))`); await wait(4000); await shot('report'); console.log(/Você dormiu/.test(await text()) ? 'relatório abriu' : 'SEM RELATÓRIO');
     console.log(await js(`const D=await import('./js/store.js');const n=(await D.nights())[0];const a=D.assemble(await D.chunks(n.id),n.start);return {bons:[...a.ep].filter((_,i)=>i%10===0),sons:a.events.map(e=>+e.t.toFixed(1)),clips:(await D.clips(n.id)).length,donos:n.result.snores.map(s=>s.who),pos:n.result.epochs.map(e=>e.pos),pulso:n.result.epochs.map(e=>e.hr)}`));
+    await js(`[...document.querySelectorAll('.clip button')].find(b=>b.textContent==='Eu').click()`); await wait(500); await click('Recalcular'); await wait(1500);
+    console.log('depois de marcar Eu:', (await text()).match(/Você roncou\s+.*\s+.*/)?.[0].replace(/\n+/g, ' '));
     console.log('backup ida e volta:', await js(`const D=await import('./js/store.js');const n=(await D.nights())[0];const s=await (await D.exportNight(n.id)).text();const f=async()=>JSON.stringify(D.assemble(await D.chunks(n.id),0).events);const b=await f();await D.mergeAudio(n.id,s);await D.importNight(s);return b===await f()`));
   }
   if (part === 'demo') {

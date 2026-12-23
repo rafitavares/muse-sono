@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { decodeMessage } from '../js/muse.js';
 import { eegFeatures, ppgFeatures, EP, SignalHub } from '../js/signals.js';
 import { SnoreDetector, RATE } from '../js/audio.js';
-import { analyze, highlights, STAGE, attributeSnores, respiration, calibrationProblem } from '../js/analysis.js';
+import { analyze, highlights, STAGE, attributeSnores, respiration, calibrationProblem, feat } from '../js/analysis.js';
 import { synthNight, DEMO_CALIB, rng } from '../js/demo.js';
 import { assemble } from '../js/store.js';
 let n = 0; const ok = (name, f) => { f(); n++; console.log('ok  ' + name); };
@@ -80,6 +80,21 @@ ok('mesmo timbre nos dois: decide só pela respiração, ou admite que não sabe
   d.events.forEach(e => { e.bands = b.map(v => v + g() * 0.08); e.f0 = 110 + g() * 5; e.db = -42 + g(); e.voiced = 0.7; });
   const a = analyze(d, { calib: DEMO_CALIB }), w = a.snores.filter(s => s.who !== 'unknown'), bad = w.filter(s => truth.who.get(s.t) !== s.who).length;
   console.log(`    timbre igual: ${w.length} atribuídos, ${bad} trocados, ${a.snores.length - w.length} sem dono`); assert.ok(bad < w.length * 0.35);
+});
+ok('microfone 100x mais baixo ainda detecta, e o trecho salvo sai audível', () => {
+  const x = audioScene(120, { snore: true }).map(v => Math.round(v * 0.01 * 32768) / 32768), { ev, clips } = detect(x);
+  assert.ok(Math.abs(ev.length - 29) <= 3, String(ev.length)); assert.ok(clips[0].pcm.some(v => v > 25000));
+  assert.equal(detect(new Float32Array(60 * RATE)).ev.length, 0);
+});
+ok('resposta "Eu"/"Ela"/"Não é ronco" entra na contagem, mesmo sendo a única', () => {
+  const { ev, clips } = detect(audioScene(120, { snore: true })), t = clips[0].t, inn = ev.filter(e => e.t >= t - 1 && e.t < t + 10), f = inn.map(feat);
+  const n = (label) => attributeSnores(ev, flat, { marks: [{ t, label }], voices: { [label]: f } });
+  assert.ok(n('me').length >= 27 && n('me').every(s => s.who === 'me')); assert.ok(n('other').every(s => s.who === 'other')); assert.equal(n('none').length, 0);
+  // sons irregulares demais para a regra, mas confirmados pela pessoa
+  const odd = inn.slice(0, 2); assert.equal(attributeSnores(odd, flat, { marks: [{ t, label: 'me' }] }).length, odd.length);
+});
+ok('aprende a voz: noite seguinte sem resposta reconhece "Eu"', () => {
+  const { ev } = detect(audioScene(120, { snore: true })); assert.ok(attributeSnores(ev, flat, { voices: { me: ev.slice(0, 8).map(feat) } }).every(s => s.who === 'me'));
 });
 ok('noite sem pausas nem ronco não inventa eventos', () => {
   const a = analyze(assemble(synthNight({ apnea: 0, snore: 0, seed: 5 }).chunks, 0), { calib: DEMO_CALIB }); assert.equal(a.sum.events, 0); assert.equal(a.snores.length, 0);

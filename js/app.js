@@ -1,8 +1,8 @@
 import { Muse } from './muse.js?v=2';
 import { SignalHub, EPOCH } from './signals.js';
-import { Mic, wavBlob } from './audio.js';
+import { Mic, wavBlob } from './audio.js?v=3';
 import * as db from './store.js';
-import { analyze, highlights, calibrationProblem, feat, STAGE, STAGE_NAMES, POS_NAMES, pose, WHO } from './analysis.js';
+import { analyze, highlights, calibrationProblem, feat, STAGE, STAGE_NAMES, POS_NAMES, pose, WHO } from './analysis.js?v=3';
 import { h, timeline, nightBars, legend, COLORS, hm, dur, num } from './charts.js';
 
 const view = document.getElementById('view'), toastEl = document.getElementById('toast');
@@ -67,7 +67,7 @@ async function setup() {
       on ? h('div', { class: 'contacts' }, c.map((k, i) => h('div', { class: { good: 'ok', fair: 'warn' }[k] || 'bad' }, names[i], h('strong', {}, tx[k])))) : '',
       on ? h('p', { class: 'small dim' }, `Pulso ${L.hrConf > 0.5 ? num(L.hr) + ' bpm' : 'aguardando'} · óptico ${L.ratioConf > 0.8 ? 'bom' : 'aguardando sinal estável'}. Fique parado alguns segundos.`) : '',
       on && Number.isFinite(L.battery) && L.battery < 60 ? state('warn', 'Bateria abaixo de 60%: pode não durar a noite.') : '');
-    aBox.replaceChildren(mic.active ? state('ok', 'Ouvindo. Fale ou imite um ronco: a barra deve se mexer.') : micWait ? h('p', {}, 'Pedindo acesso ao microfone…') : micErr ? state('bad', micErr + ' Sem som não há detecção de ronco. Veja em Ajuda como usar um segundo aparelho.') : h('p', { class: 'dim' }, 'Detecta ronco. Só trechos de 10 s ficam guardados, neste aparelho.'), h('div', { class: 'meter' }, h('i', { style: `width:${Math.max(0, Math.min(100, (mic.level + 85) * 1.6))}%` })));
+    aBox.replaceChildren(mic.active ? state('ok', `Ouvindo. Imite um ronco: a barra deve subir. Sons parecidos com ronco até agora: ${mic.det?.count || 0}.`) : micWait ? h('p', {}, 'Pedindo acesso ao microfone…') : micErr ? state('bad', micErr + ' Sem som não há detecção de ronco. Veja em Ajuda como usar um segundo aparelho.') : h('p', { class: 'dim' }, 'Detecta ronco. Só trechos de 10 s ficam guardados, neste aparelho.'), h('div', { class: 'meter' }, h('i', { style: `width:${mic.active ? Math.max(2, Math.min(100, (mic.level - (mic.det?.floor ?? mic.level)) * 2.5)) : 0}%` })));
     micBtn.hidden = mic.active;
     cBox.replaceChildren(calib ? state('ok', `Calibrado em ${new Date(calib.at).toLocaleDateString('pt-BR')}`) : state('warn', 'Ainda não calibrado. Sem isso o app não sabe qual lado é qual.'));
     calBtn.disabled = !on; go.disabled = !(on || (mic.active && !muse.wanted));
@@ -132,7 +132,7 @@ async function record(night, resume) {
   await db.put('nights', night);
   rec = { night, w }; hub.startEpochs(); hub.sink = w; mic.sink = w;
   let clipN = (await db.clips(night.id)).length;
-  if (mic.det) Object.assign(mic.det, { lastClip: -1e9, recent: [], filled: 0 });
+  if (mic.det) Object.assign(mic.det, { lastClip: -1e9, recent: [], filled: 0, count: 0 });
   mic.onClip = c => { if (clipN++ < 40) db.put('clips', { night: night.id, t: c.t - night.start, pcm: c.pcm, rate: c.rate }).catch(console.warn); };
   const clock = h('div', { class: 'clock' }), info = h('div'), hold = h('button', { id: 'hold', class: 'hide' }, h('i'), 'Segure para encerrar'), el = h('div', { id: 'rec' }, clock, info, hold, h('p', { class: 'small hide' }, 'A tela escurece em instantes. Toque para acender. Não bloqueie o celular.'));
   document.body.append(el);
@@ -149,7 +149,7 @@ async function record(night, resume) {
     if (!lock) keepAwake();
     clock.textContent = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const live = museState === 'on' && now - muse.lastData < 5000, only = !muse.wanted;
-    info.replaceChildren(only ? state('warn', 'Gravando só o som') : live ? state('ok', `Faixa gravando${Number.isFinite(hub.live.battery) ? `, ${hub.live.battery.toFixed(0)}%` : ''}`) : state('bad', 'Faixa sem sinal, reconectando'), night.audio ? (mic.active && now - mic.last < 8000 ? state('ok', 'Microfone gravando') : state('bad', 'Microfone parado, tentando voltar')) : state('warn', 'Sem microfone'), h('div', { class: 'small' }, `${dur((now / 1000 - night.start) / 60)} gravados`), err ? state('bad', err) : '');
+    info.replaceChildren(only ? state('warn', 'Gravando só o som') : live ? state('ok', `Faixa gravando${Number.isFinite(hub.live.battery) ? `, ${hub.live.battery.toFixed(0)}%` : ''}`) : state('bad', 'Faixa sem sinal, reconectando'), night.audio ? (mic.active && now - mic.last < 8000 ? state('ok', `Microfone gravando, ${mic.det.count} sons parecidos com ronco`) : state('bad', 'Microfone parado, tentando voltar')) : state('warn', 'Sem microfone'), h('div', { class: 'small' }, `${dur((now / 1000 - night.start) / 60)} gravados`), err ? state('bad', err) : '');
     el.classList.toggle('dark', now - shown > 25000);
     if (night.audio) mic.heal();
     if (now - lastFlush > 15000) { lastFlush = now; night.lastSeen = now / 1000; night.kind = w.kind; try { await w.flush(); await db.put('nights', night); err = ''; } catch (e) { err = e.name === 'QuotaExceededError' ? 'Sem espaço no aparelho' : 'Falha ao salvar'; } }
@@ -167,10 +167,13 @@ async function record(night, resume) {
 async function voices() {
   const v = { me: [], other: [], none: [] }; for (const x of Object.values(await db.getKV('labels', {}))) v[x.label]?.push(...x.feats); return v;
 }
+async function marks(id) {
+  return Object.entries(await db.getKV('labels', {})).filter(([k]) => k.startsWith(id + ':')).map(([k, x]) => ({ t: +k.slice(String(id).length + 1), label: x.label }));
+}
 async function compute(night) {
   const c = await db.chunks(night.id); if (!c.length) return false;
   const calib = night.calib || await db.getKV('calib');
-  night.result = analyze(db.assemble(c, night.start), { calib, tags: night.tags, voices: await voices(), kind: night.kind, oxi: night.oxi, audio: night.audio });
+  night.result = analyze(db.assemble(c, night.start), { calib, tags: night.tags, voices: await voices(), marks: await marks(night.id), kind: night.kind, oxi: night.oxi, audio: night.audio });
   await db.put('nights', night); return true;
 }
 async function finish(night) {
@@ -198,6 +201,7 @@ async function share(blob, name) {
 }
 async function report(id) {
   const n = await db.get('nights', id); if (!n?.result) return [h('h1', {}, 'Relatório não encontrado'), h('a', { href: '#noites' }, 'Voltar')];
+  if (n.result.v !== 2 && !n.demo) { try { await compute(n); } catch (e) { console.warn(e); } }   // noite analisada por versão antiga
   const r = n.result, s = r.sum, day = new Date(n.start * 1000).toLocaleDateString('sv'), redo = async m => { toast('Recalculando…'); await wait(30); await compute(n); toast(m); route(); };
   const tile = (t, v, d) => h('div', {}, h('dt', {}, t), h('dd', {}, v, d ? h('small', {}, d) : ''));
   const calNow = await db.getKV('calib'), pos = Object.entries(r.byPos), clips = await db.clips(id), labels = await db.getKV('labels', {});
@@ -209,7 +213,7 @@ async function report(id) {
     h('section', {}, h('dl', { class: 'tiles', style: 'margin:0' },
       tile('Para adormecer', dur(s.latency)), tile('Eficiência', num(s.efficiency, 0, '%'), 'do tempo na cama, dormindo'), tile('Despertares', num(s.awakenings)),
       tile('SpO₂ médio (estimado)', num(s.spo2, 0, '%'), `mínimo ${num(s.spo2Min, 0, '%')}; base ${r.oxiBase}`), tile('Quedas de SpO₂', num(s.dipsH, 1, '/h'), '3 pontos ou mais'), tile('Pulso médio', num(s.hr, 0, ' bpm'), `mínimo ${num(s.hrMin)}`),
-      tile('Você roncou', r.hasAudio ? `${s.snoreEpisodes} ${s.snoreEpisodes === 1 ? 'episódio' : 'episódios'}` : 'sem som', r.hasAudio ? `${s.snoreMe} roncos em ${dur(s.snoreMin)}` : 'microfone desligado'), r.hasAudio ? tile('Outra pessoa', `${s.otherEpisodes} ${s.otherEpisodes === 1 ? 'episódio' : 'episódios'}`, `${s.snoreOther} roncos${s.snoreUnknown ? `; ${s.snoreUnknown} sem dono` : ''}`) : '',
+      tile('Você roncou', r.hasAudio ? `${s.snoreEpisodes} ${s.snoreEpisodes === 1 ? 'episódio' : 'episódios'}` : 'sem som', r.hasAudio ? `${s.snoreMe} roncos em ${dur(s.snoreMin)}` : 'microfone desligado'), r.hasAudio ? tile('Outra pessoa', `${s.otherEpisodes} ${s.otherEpisodes === 1 ? 'episódio' : 'episódios'}`, `${s.snoreOther} roncos`) : '', r.hasAudio && s.snoreUnknown ? tile('Ronco sem dono', num(s.snoreUnknown), 'responda em “Quem está roncando?”') : '',
       tile('Possíveis pausas', s.eventsH === null ? 'não avaliado' : num(s.eventsH, 1, '/h'), s.eventsH === null ? 'respiração pouco visível no sensor' : `${s.events} no total, maior ${num(s.longest, 0, ' s')}`), tile('Mudanças de posição', num(s.turns)))),
     h('section', {}, h('h2', {}, 'Linha do tempo'), timeline(r, n.start)),
     h('section', {}, h('h2', {}, 'O que acontece em cada posição'), !r.calibrated ? h('div', {}, h('p', {}, 'Esta noite foi gravada sem calibração. Calibre em “Esta noite” e recalcule: as posições aparecem depois.'), calNow ? h('button', { onclick: () => { n.calib = calNow; redo('Posições calculadas.'); } }, 'Usar calibração atual') : '') : '',
@@ -259,7 +263,7 @@ async function demo() {
 // ---------- Ajuda ----------
 function help() {
   const S = (t, ...p) => h('section', {}, h('h2', {}, t), p.map(x => (typeof x === 'string' ? h('p', {}, x) : x)));
-  return [h('h1', {}, 'Ajuda'), h('p', { class: 'small dim' }, 'Versão 2'),
+  return [h('h1', {}, 'Ajuda'), h('p', { class: 'small dim' }, 'Versão 3'),
     S('Antes da primeira noite', 'iPhone: use o navegador Bluefy. Android ou Mac: use o Chrome. Faça um teste de 10 minutos antes de dormir para conferir faixa, microfone e gravação.'),
     S('Se o microfone não funcionar', 'Use dois aparelhos com este mesmo endereço. Um grava a faixa. No outro (Safari serve), ligue só o microfone e comece a gravar. De manhã, no segundo, faça “Backup completo” e envie o arquivo ao primeiro. No relatório, toque em “Juntar som de outro aparelho”.'),
     S('Como o app decide quem ronca', 'A faixa mede a sua respiração. Ronco que acompanha o seu ritmo é seu; o que segue outro ritmo é de outra pessoa. O app também compara o timbre e aprende com as suas respostas no relatório. Quando não dá para saber, ele diz “não identificado”.'),
