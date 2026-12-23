@@ -1,7 +1,7 @@
-// Teste no Chrome real: Muse falsa por Web Bluetooth + microfone alimentado por WAV. Uso: node test/e2e.mjs [url] [pasta] [cal|rec|demo]
+// Teste no Chrome real: Muse falsa por Web Bluetooth + microfone alimentado por WAV. Uso: node test/e2e.mjs [url] [pasta] [cal|rec|demo|busca]
 import { spawn } from 'node:child_process'; import { createServer } from 'node:http'; import fs from 'node:fs'; import path from 'node:path';
 import { wavBlob, RATE } from '../js/audio.js';
-const out = process.argv[3] || '/tmp', root = path.resolve(import.meta.dirname, '..'), secs = 44, part = process.argv[4] || 'demo', N = { cal: 0, rec: 1, demo: 2 }[part];
+const out = process.argv[3] || '/tmp', root = path.resolve(import.meta.dirname, '..'), secs = 44, part = process.argv[4] || 'demo', N = { cal: 0, rec: 1, demo: 2, busca: 3 }[part];
 const pcm = new Int16Array(41 * RATE); for (let i = 0; i < pcm.length; i++) { const p = i / RATE % 4.1; pcm[i] = 32767 * ((Math.random() - .5) * .001 + (p < 1.2 ? .15 * Math.sin(Math.PI * p / 1.2) * ((p * 90 % 1) < .25 ? Math.sin(2 * Math.PI * 260 * p) : .1 * (Math.random() - .5)) : 0)); }
 fs.writeFileSync(out + `/snore${N}.wav`, Buffer.from(await wavBlob({ pcm, rate: RATE }).arrayBuffer()));
 const mime = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -34,12 +34,16 @@ function fake(wav) {                                   // roda na página
   const gatt = { get connected() { return conn; }, connect: async () => { conn = true; T.connects++; return { getPrimaryService: async () => ({ getCharacteristic: async mku => mk(mku) }) }; }, disconnect: stop };
   T.drop = () => { T.drops++; stop(); };
   navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(), d = c.createMediaStreamDestination(), b = c.createBufferSource(); b.buffer = await c.decodeAudioData(await (await fetch(wav)).arrayBuffer()); b.loop = true; b.connect(d); b.start(); return d.stream; };
-  Object.defineProperty(navigator, 'bluetooth', { value: { requestDevice: async () => ({ name: 'MuseS-FAKE', gatt }) } });
+  Object.defineProperty(navigator, 'bluetooth', { value: { requestDevice: async o => { T.req = o; (T.reqs ??= []).push(JSON.stringify(o)); if (T.fail === 'mudo' && !o.acceptAllDevices) return Promise.reject(undefined); if (T.fail === 1) { await new Promise(r => setTimeout(r, 1300)); throw new DOMException('User cancelled', 'NotFoundError'); } return { name: 'MuseS-FAKE', gatt }; } } });
 }
 try {
   await cmd('Runtime.enable'); await cmd('Page.enable'); await cmd('Page.addScriptToEvaluateOnNewDocument', { source: `(${fake})('data:audio/wav;base64,${fs.readFileSync(`${out}/snore${N}.wav`).toString('base64')}')` });
   await cmd('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await cmd('Page.navigate', { url }); await wait(2500);
+  if (part === 'busca') {
+    await js('__fake.fail=1'); await click('Conectar a Muse'); await wait(2200); await shot('busca'); console.log('mostra ajuda e erro:', /Detalhe: 1: NotFoundError: User cancelled/.test(await text()), JSON.stringify(await js('return __fake.req')));
+    await js('__fake.fail="mudo";__fake.reqs=[]'); await click('Conectar a Muse'); await wait(11000); console.log('recusa muda, tentativas:', await js('return __fake.reqs.length'), 'conectou:', /Conectada/.test(await text()));
+  }
   if (part === 'cal') {
     await click('Conectar a Muse'); await wait(11500); await click('Calibrar');
     for (const p of [[.1, 0, .99], [-.95, .05, .3], [-.1, -.97, .2], [-.1, .97, .2]]) { await js(`__fake.pose=${JSON.stringify(p)}`); await wait(11500); }

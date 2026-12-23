@@ -1,4 +1,4 @@
-import { Muse } from './muse.js';
+import { Muse } from './muse.js?v=2';
 import { SignalHub, EPOCH } from './signals.js';
 import { Mic, wavBlob } from './audio.js';
 import * as db from './store.js';
@@ -46,10 +46,10 @@ async function setup() {
   let calib = await db.getKV('calib');
   const saved = await db.getKV('tags', {}), all = await db.nights(), open = all.find(n => n.status === 'recording');
   const mBox = h('div'), aBox = h('div'), cBox = h('div'), go = h('button', { class: 'main', onclick: () => begin() }, 'Começar a gravar'), goNote = h('p', { class: 'small dim', style: 'margin:8px 0 0' });
-  const connect = h('button', { onclick: async () => {
-    if (muse.wanted) { await muse.disconnect(); return; }
-    try { await muse.choose(); } catch (e) { if (e.name !== 'NotFoundError') toast('Bluetooth: ' + e.message); }
-  } }), micBtn = h('button', { onclick: async () => {
+  let btErr = '';
+  const search = async all => { btErr = ''; try { await muse.choose(all); } catch (e) { btErr = e.message; } };
+  const connect = h('button', { onclick: () => (muse.wanted ? muse.disconnect() : search(false)) }),
+    everything = h('button', { class: 'ghost', onclick: () => search(true) }, 'Não apareceu? Listar todos os aparelhos'), micBtn = h('button', { onclick: async () => {
     micErr = ''; micWait = true;
     try { await Promise.race([mic.start(), wait(20000).then(() => { throw new Error('O microfone não respondeu.'); })]); }
     catch (e) { micErr = e.name === 'NotAllowedError' ? 'O acesso ao microfone foi negado.' : e.message; }
@@ -61,8 +61,9 @@ async function setup() {
 
   const draw = () => {
     const c = hub.contacts(), names = ['Orelha E', 'Testa E', 'Testa D', 'Orelha D'], tx = { wait: 'Aguardando', off: 'Sem contato', bad: 'Ruim', fair: 'Regular', good: 'Bom' }, on = museState === 'on', L = hub.live;
-    connect.textContent = muse.wanted ? 'Desconectar' : 'Conectar a Muse';
-    mBox.replaceChildren(!Muse.supported ? noBluetooth() : on ? state('ok', `Conectada${Number.isFinite(L.battery) ? `, bateria ${L.battery.toFixed(0)}%` : ''}`) : muse.wanted ? state('warn', { connecting: 'Conectando…', starting: 'Iniciando sensores…', lost: `Tentando de novo… ${museDetail}` }[museState] || 'Conectando…') : h('p', { class: 'dim' }, 'Ligue a faixa. Se o app oficial da Muse estiver aberto, feche-o antes.'),
+    connect.textContent = muse.wanted ? 'Desconectar' : 'Conectar a Muse'; everything.hidden = muse.wanted;
+    mBox.replaceChildren(!Muse.supported ? noBluetooth() : on ? state('ok', `Conectada${Number.isFinite(L.battery) ? `, bateria ${L.battery.toFixed(0)}%` : ''}`) : muse.wanted ? state('warn', { connecting: 'Conectando…', starting: 'Iniciando sensores…', lost: `Tentando de novo… ${museDetail}` }[museState] || 'Conectando…') : btErr ? h('div', {}, state('bad', 'A faixa não foi conectada.'), h('ul', { class: 'small' }, h('li', {}, 'Feche o app oficial da Muse por completo, no celular e em outros aparelhos: a faixa some da busca quando está conectada a algo.'), h('li', {}, 'Desligue e ligue a faixa. A luz deve piscar, procurando conexão.'), isIOS ? h('li', {}, 'Em Ajustes › Privacidade e Segurança › Bluetooth, deixe o Bluefy ativado.') : '', h('li', {}, 'Use “Listar todos os aparelhos” e escolha o que começa com Muse.')), h('p', { class: 'small dim' }, 'Detalhe: ' + btErr))
+        : h('p', { class: 'dim' }, 'Ligue a faixa. Se o app oficial da Muse estiver aberto, feche-o antes.'),
       on ? h('div', { class: 'contacts' }, c.map((k, i) => h('div', { class: { good: 'ok', fair: 'warn' }[k] || 'bad' }, names[i], h('strong', {}, tx[k])))) : '',
       on ? h('p', { class: 'small dim' }, `Pulso ${L.hrConf > 0.5 ? num(L.hr) + ' bpm' : 'aguardando'} · óptico ${L.ratioConf > 0.8 ? 'bom' : 'aguardando sinal estável'}. Fique parado alguns segundos.`) : '',
       on && Number.isFinite(L.battery) && L.battery < 60 ? state('warn', 'Bateria abaixo de 60%: pode não durar a noite.') : '');
@@ -86,7 +87,7 @@ async function setup() {
   return [h('h1', {}, 'Esta noite'), h('p', { class: 'dim' }, 'Prepare tudo sentado na cama e comece a gravar.'),
     open ? h('section', {}, h('h2', {}, 'Gravação interrompida'), h('p', {}, `A noite de ${new Date(open.start * 1000).toLocaleDateString('pt-BR')} às ${hm(open.start)} não foi encerrada. Os dados estão salvos.`), h('div', { class: 'row' },
       recent ? h('button', { onclick: () => (museState === 'on' || mic.active ? begin(open) : toast('Conecte a faixa abaixo e toque de novo em continuar.')) }, 'Continuar gravando') : '', h('button', { onclick: async () => { toast('Analisando…'); await finish(open); } }, 'Encerrar e ver relatório'))) : '',
-    h('section', {}, h('h2', {}, '1. Faixa'), mBox, Muse.supported ? connect : ''),
+    h('section', {}, h('h2', {}, '1. Faixa'), mBox, Muse.supported ? h('div', { class: 'row' }, connect, everything) : ''),
     h('section', {}, h('h2', {}, '2. Microfone'), aBox, micBtn),
     h('section', {}, h('h2', {}, '3. Posições'), cBox, calBtn),
     h('section', {}, h('h2', {}, '4. O que você está usando'), TAGS.map(([k, t]) => h('label', { class: 'check' }, tags[k], t)), h('h3', {}, 'Oxímetro de dedo (opcional)'), h('p', { class: 'small dim' }, 'Se tiver um, digite a leitura de agora para ajustar o SpO₂ da faixa.'), h('div', { class: 'row' }, oxi, '%'), h('h3', {}, 'Observações'), notes),
@@ -258,7 +259,7 @@ async function demo() {
 // ---------- Ajuda ----------
 function help() {
   const S = (t, ...p) => h('section', {}, h('h2', {}, t), p.map(x => (typeof x === 'string' ? h('p', {}, x) : x)));
-  return [h('h1', {}, 'Ajuda'),
+  return [h('h1', {}, 'Ajuda'), h('p', { class: 'small dim' }, 'Versão 2'),
     S('Antes da primeira noite', 'iPhone: use o navegador Bluefy. Android ou Mac: use o Chrome. Faça um teste de 10 minutos antes de dormir para conferir faixa, microfone e gravação.'),
     S('Se o microfone não funcionar', 'Use dois aparelhos com este mesmo endereço. Um grava a faixa. No outro (Safari serve), ligue só o microfone e comece a gravar. De manhã, no segundo, faça “Backup completo” e envie o arquivo ao primeiro. No relatório, toque em “Juntar som de outro aparelho”.'),
     S('Como o app decide quem ronca', 'A faixa mede a sua respiração. Ronco que acompanha o seu ritmo é seu; o que segue outro ritmo é de outra pessoa. O app também compara o timbre e aprende com as suas respostas no relatório. Quando não dá para saber, ele diz “não identificado”.'),

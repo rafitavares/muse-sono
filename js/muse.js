@@ -2,7 +2,7 @@
 // A sequência de inicialização é a mesma do server.py, que já funciona com esta faixa.
 
 const BASE = '4c4d-454d-96be-f03bac821358';
-const SERVICE = 0xfe8d;
+const SERVICE = '0000fe8d-0000-1000-8000-00805f9b34fb';   // por extenso: nem todo navegador aceita a forma curta
 const CONTROL = `273e0001-${BASE}`;
 const DATA = `273e0013-${BASE}`;
 
@@ -75,6 +75,14 @@ function decodeSensor(tag, b, h) {
   } else if (tag === 0x98) battery(b, h);
 }
 
+/** Alguns navegadores rejeitam com texto, número ou objeto solto em vez de Error. */
+export function describe(e) {
+  if (e === undefined || e === null) return 'recusado sem explicação';
+  if (typeof e !== 'object') return String(e);
+  if (e.name || e.message) return [e.name, e.message].filter(Boolean).join(': ');
+  let s = ''; try { s = JSON.stringify(e, Object.getOwnPropertyNames(e)); } catch { /* sem detalhe */ }
+  return s && s !== '{}' ? s : String(e);
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const timeout = (p, ms, what) => Promise.race([p, sleep(ms).then(() => { throw new Error('tempo esgotado: ' + what); })]);
 
@@ -94,10 +102,22 @@ export class Muse {
   set(state, detail = '') { this.state = state; this.onStatus?.(state, detail); }
 
   /** Precisa ser chamado por um toque do usuário. */
-  async choose() {
-    this.device = await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: 'Muse' }], optionalServices: [SERVICE],
-    });
+  async choose(all = false) {
+    // Nome OU serviço: no iPhone a faixa pode anunciar só um dos dois. `all` lista tudo, sem filtro.
+    const any = { acceptAllDevices: true, optionalServices: [SERVICE] };
+    const ways = all ? [any, { acceptAllDevices: true }] : [
+      { filters: [{ namePrefix: 'Muse' }, { services: [SERVICE] }], optionalServices: [SERVICE] },
+      { filters: [{ services: [SERVICE] }] }, { filters: [{ services: [0xfe8d] }] }, any];
+    const errors = [];
+    this.device = null;
+    for (const [i, w] of ways.entries()) {
+      const t = Date.now();
+      try { this.device = await navigator.bluetooth.requestDevice(w); if (this.device) break; errors.push(`${i + 1}: sem aparelho`); }
+      catch (e) { errors.push(`${i + 1}: ${describe(e)}`); }
+      // Recusa imediata = o navegador não aceitou este formato; tenta o próximo. Demorada = a pessoa cancelou ou nada foi achado.
+      if (Date.now() - t > 1200) break;
+    }
+    if (!this.device) throw new Error(errors.join(' | '));
     this.wanted = true;
     if (!this.loop) this.loop = this.run().finally(() => { this.loop = null; });
   }
@@ -145,7 +165,7 @@ export class Muse {
         const began = Date.now();
         while (this.wanted && this.device.gatt.connected && Date.now() - this.lastData < 8000) await sleep(1000);
         if (Date.now() - began > 30000) fails = 0;
-      } catch (e) { this.set('lost', e.message); }
+      } catch (e) { this.set('lost', describe(e)); }
       if (!this.wanted) break;
       this.reconnects++; fails++;
       this.set('lost');
