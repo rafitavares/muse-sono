@@ -37,7 +37,7 @@ function fake(wav) {                                   // roda na página
   Object.defineProperty(navigator, 'bluetooth', { value: { requestDevice: async () => ({ name: 'MuseS-FAKE', gatt }) } });
 }
 try {
-  await cmd('Runtime.enable'); await cmd('Page.enable'); await cmd('Page.addScriptToEvaluateOnNewDocument', { source: `(${fake})('http://localhost:${8099 + N}/snore.wav')` });
+  await cmd('Runtime.enable'); await cmd('Page.enable'); await cmd('Page.addScriptToEvaluateOnNewDocument', { source: `(${fake})('data:audio/wav;base64,${fs.readFileSync(`${out}/snore${N}.wav`).toString('base64')}')` });
   await cmd('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await cmd('Page.navigate', { url }); await wait(2500);
   if (part === 'cal') {
