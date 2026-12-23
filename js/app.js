@@ -131,7 +131,7 @@ async function record(night, resume) {
   await db.put('nights', night);
   rec = { night, w }; hub.startEpochs(); hub.sink = w; mic.sink = w;
   let clipN = (await db.clips(night.id)).length;
-  if (mic.det) mic.det.lastClip = -1e9;
+  if (mic.det) Object.assign(mic.det, { lastClip: -1e9, recent: [], filled: 0 });
   mic.onClip = c => { if (clipN++ < 40) db.put('clips', { night: night.id, t: c.t - night.start, pcm: c.pcm, rate: c.rate }).catch(console.warn); };
   const clock = h('div', { class: 'clock' }), info = h('div'), hold = h('button', { id: 'hold', class: 'hide' }, h('i'), 'Segure para encerrar'), el = h('div', { id: 'rec' }, clock, info, hold, h('p', { class: 'small hide' }, 'A tela escurece em instantes. Toque para acender. Não bloqueie o celular.'));
   document.body.append(el);
